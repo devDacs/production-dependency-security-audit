@@ -1,0 +1,68 @@
+name: Production dependency security audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  # GitHub concurrency groups are repository-scoped; this only serializes runs here.
+  group: centralized-security-gist
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Audit npm production dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Discover npm package roots
+        run: |
+          mkdir -p .security
+          node scripts/security/discover-packages.mjs "$GITHUB_WORKSPACE" .security/packages.json
+
+      - name: Audit production dependencies
+        id: audit
+        continue-on-error: true
+        run: node scripts/security/audit-packages.mjs .security/packages.json .security/audit-results.json
+
+      - name: Generate security report
+        env:
+          REPORT_REPOSITORY: ${{ github.event.repository.name }}
+          REPORT_OWNER: ${{ github.repository_owner }}
+        run: |
+          node scripts/security/generate-report.mjs \
+            .security/audit-results.json \
+            .security/report.json \
+            "$REPORT_REPOSITORY" \
+            "$REPORT_OWNER" \
+            main
+
+      - name: Publish report to centralized Secret Gist
+        env:
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: ${{ secrets.GIST_ID }}
+          REPORT_REPOSITORY: ${{ github.event.repository.name }}
+          REPORT_OWNER: ${{ github.repository_owner }}
+        run: node scripts/security/publish-gist.mjs .security/report.json "${REPORT_OWNER}-${REPORT_REPOSITORY}-main.json"
+
+      - name: Fail the workflow when package audits fail
+        if: always() && steps.audit.outcome == 'failure'
+        run: |
+          echo "::error::One or more package audits failed. Review the audit diagnostics and published report."
+          exit 1
