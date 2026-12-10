@@ -34,6 +34,34 @@ test("discovery finds independent packages and excludes workspace members", asyn
   }
 });
 
+test("nested workspaces do not exclude packages outside the workspace root", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "security-discovery-nested-workspace-"));
+  try {
+    const workspace = path.join(root, "tools", "workspace");
+    const member = path.join(workspace, "packages", "shared");
+    const independent = path.join(root, "independent");
+    await mkdir(member, { recursive: true });
+    await mkdir(independent, { recursive: true });
+    await writeFile(path.join(workspace, "package.json"), JSON.stringify({
+      private: true,
+      workspaces: ["packages/*"],
+    }));
+    await writeFile(path.join(workspace, "package-lock.json"), "{}");
+    await writeFile(path.join(member, "package.json"), "{}");
+    await writeFile(path.join(member, "package-lock.json"), "{}");
+    await writeFile(path.join(independent, "package.json"), "{}");
+    await writeFile(path.join(independent, "package-lock.json"), "{}");
+
+    const targets = await discoverPackages(root);
+    assert.deepEqual(targets.map((target) => target.path), [
+      "independent",
+      "tools/workspace",
+    ]);
+  } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
 test("discovery reports packages with missing locks and malformed manifests", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "security-discovery-errors-"));
   try {
