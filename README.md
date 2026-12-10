@@ -1,83 +1,103 @@
 # Production dependency security audit
 
-This GitHub Actions workflow checks the **production dependencies** in npm projects and publishes a JSON security report to a GitHub Secret Gist. It can find npm projects in subdirectories and understands npm workspaces.
+This reusable GitHub Actions workflow audits **production dependencies** in npm projects and publishes a JSON report to a GitHub Secret Gist. It discovers npm projects in subdirectories and understands npm workspaces.
 
-It reads committed `package.json` and `package-lock.json` files and runs `npm audit --omit=dev`. It does not install dependencies, change project files, or commit or push to your repository.
+The workflow reads committed `package.json` and `package-lock.json` files and runs `npm audit --omit=dev`. It does not install dependencies, change consumer files, or commit or push to a consumer repository. Generated reports remain on the Actions runner and are not committed.
 
-## Add it to your repository
+## How it works
 
-You need a GitHub repository with Actions enabled, npm `package.json` and `package-lock.json` files, and a GitHub account to create a Secret Gist and token.
+The reusable workflow is maintained in this repository. A consumer adds only a caller workflow that defines its triggers, target branch, Gist ID, and Gist token. Consumers do not copy this project's workflow implementation or audit scripts.
 
-### 1. Copy the workflow and scripts
+When called, the workflow:
 
-Copy these paths from this project into your repository, keeping the same directory structure:
+1. Checks out the consumer repository at the requested branch into `source/`.
+2. Checks out the central implementation repository at the exact repository and commit that define the reusable workflow, into `implementation/`.
+3. Uses Node.js 22 to discover npm package roots and sequentially run `npm audit --omit=dev --json`.
+4. Generates the existing JSON report and publishes the consumer's branch-specific file to the configured Secret Gist.
+5. Fails the overall workflow if an audit or required workflow operation fails. Audit failures are reported before the final failure decision.
 
-```text
-scripts/security/
-.github/workflows/security-audit.yml
+The workflow requests only `contents: read`; it does not write to the consumer repository. The Gist token is passed as a reusable-workflow secret and is exposed only to the publishing step. The two checkouts do not persist credentials.
+
+## Consumer prerequisites
+
+- GitHub Actions enabled.
+- An npm project with committed `package.json` and `package-lock.json` files.
+- A Secret Gist for reports and a fine-grained personal access token with Gists read/write permission.
+- A repository Actions secret named `GIST_TOKEN`.
+- A repository or organization Actions variable named `SECURITY_GIST_ID`, containing the Gist ID (not the full URL).
+- The caller workflow grants `contents: read`.
+
+Use a dedicated bot account for the Gist token where practical. Gist write permission applies to the token owner's Gists generally, not only the configured report Gist.
+
+A Secret Gist is **unlisted, not private**: anyone with its URL can read it. Do not publish reports containing information that must remain confidential.
+
+This is a public proof of concept intended for GitHub.com and public consumer repositories. Private-repository testing may be used internally, but private repositories are not an external support commitment. GitHub documents that the `job.workflow_repository` and `job.workflow_sha` properties used to locate the central implementation are not available on GitHub Enterprise Server; GHES is not supported by this workflow.
+
+## Add a caller workflow
+
+Create a small workflow in the consumer repository, for example `.github/workflows/security-audit.yml`:
+
+```yaml
+name: Production Dependency Security Audit
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    uses: devDacs/production-dependency-security-audit/.github/workflows/security-audit.yml@v1
+    with:
+      branch: main
+      gist_id: ${{ vars.SECURITY_GIST_ID }}
+    secrets:
+      GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
 ```
 
-The workflow uses Node.js 22. No `npm install` step is needed.
+The example uses the existing Monday 05:17 UTC schedule. The consumer controls the schedule and can change it or add other supported triggers. `workflow_dispatch` starts the caller workflow; `branch` selects the source branch scanned, regardless of which caller-workflow ref was selected for the manual run.
 
-### 2. Create a Secret Gist
+Change `branch: main` to the branch to audit. The same value is used for checkout, report metadata, and the report filename. To let a person choose the audit branch at dispatch time, add a `workflow_dispatch` input in the caller and pass it as `branch`.
 
-Create a **Secret Gist** with a placeholder file, such as `README.txt`, then copy its Gist ID from the URL. A Secret Gist is unlisted, **not private**: anyone with its URL can read it. Do not use it for reports that must be confidential.
+The central workflow defaults `branch` to `main` if the caller omits it. `gist_id` is required. The Gist ID is configuration, not an authentication credential, so it is supplied as a variable; the token remains a secret.
 
-If you plan to use this workflow in several repositories, they can publish separate report files to the same Gist.
+## Version references
 
-### 3. Create a token and add repository secrets
+The example uses `@v1`, a moving major-version tag when maintainers update it. It is convenient and can receive compatible updates without editing every caller, but the code behind it can change.
 
-For safer setup, use a dedicated GitHub bot account to create a fine-grained personal access token with **Gists: read and write** permission. Gist write permission applies to the account's Gists generally, not just the one you created for reports.
+Consumers that want a fixed release can use a version-specific tag such as `@v1.0.0`; maintainers should treat released version tags as immutable, although Git tags can technically be moved unless repository rules prevent it. A full commit SHA is the strongest pin because it identifies an exact commit and cannot move. Pinned consumers must update their caller reference deliberately to receive fixes and features.
 
-In the repository, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+The central checkout uses `job.workflow_repository` and `job.workflow_sha`, so its scripts are checked out at the exact commit defining the reusable workflow, even when a caller uses a tag. No separate implementation SHA input is required.
 
-| Secret name | Value |
-| --- | --- |
-| `GIST_TOKEN` | The fine-grained token |
-| `GIST_ID` | The Gist ID, not its full URL |
+No release tag is created by this project change. Use `@v1` only after maintainers publish that reference.
 
-The workflow only needs the repository's default `GITHUB_TOKEN` permission to read contents. It does not need permission to write to the repository.
+## Centralized reports and badges
 
-### 4. Check the branch setting
-
-The included workflow scans `main`, even if you start a manual run from another branch. If your default branch is not named `main`, update the workflow in these three places:
-
-1. The checkout `ref` under **Check out main**.
-2. The branch argument passed to `generate-report.mjs`.
-3. The `-main.json` suffix in the filename passed to `publish-gist.mjs`.
-
-Use the same branch name in all three places. The branch is part of the report filename, so reports from different branches do not overwrite each other.
-
-### 5. Run the audit
-
-Open **Actions → Production dependency security audit → Run workflow**. The workflow also runs every Monday at 05:17 UTC. You can change the schedule in the `on.schedule` section of the workflow.
-
-The result is written to a Gist file named:
+Each consumer publishes one report file named:
 
 ```text
 <repository-owner>-<repository-name>-<branch>.json
 ```
 
-For example, `octocat-example-main.json`. The workflow updates only that file and leaves other files in the Gist alone. If publishing succeeds but an npm audit fails, the workflow reports the failure and marks the run as failed.
+For example, the file for the `main` branch of a repository is `<owner>-<repository>-main.json`. The publisher updates only that file and preserves other files in the Gist. Failed and partial reports retain the previous successful scan date and badge counts when available; check `status` before interpreting those retained values.
 
-## Add status badges
-
-Add these lines to your repository's README. Replace `GIST_OWNER`, `GIST_ID`, and the example report filename with your own values. For example, use `octocat-example-main.json` for the report file shown above.
+Add Shields.io dynamic JSON badges to the consumer README. Replace `GIST_OWNER`, `GIST_ID`, and `GIST_FILENAME.json` with the Gist owner, configured Gist ID, and actual report filename (for example, `octocat-example-main.json`):
 
 ```markdown
 ## Security status
 
-![Security Status](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FOWNER-REPOSITORY-BRANCH.json&query=%24.badge.status&label=Security&color=lightgrey)
-![Critical](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FOWNER-REPOSITORY-BRANCH.json&query=%24.badge.critical&label=Critical&color=red)
-![High](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FOWNER-REPOSITORY-BRANCH.json&query=%24.badge.high&label=High&color=orange)
-![Moderate](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FOWNER-REPOSITORY-BRANCH.json&query=%24.badge.moderate&label=Moderate&color=yellow)
-![Low](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FOWNER-REPOSITORY-BRANCH.json&query=%24.badge.low&label=Low&color=blue)
-![Last Scan](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FOWNER-REPOSITORY-BRANCH.json&query=%24.badge.lastScanDate&label=Last%20Scan&color=lightgrey)
+![Security Status](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FGIST_FILENAME.json&query=%24.badge.status&label=Security&color=lightgrey)
+![Critical](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FGIST_FILENAME.json&query=%24.badge.critical&label=Critical&color=red)
+![High](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FGIST_FILENAME.json&query=%24.badge.high&label=High&color=orange)
+![Moderate](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FGIST_FILENAME.json&query=%24.badge.moderate&label=Moderate&color=yellow)
+![Low](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FGIST_FILENAME.json&query=%24.badge.low&label=Low&color=blue)
+![Last Scan](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2FGIST_OWNER%2FGIST_ID%2Fraw%2FGIST_FILENAME.json&query=%24.badge.lastScanDate&label=Last%20Scan&color=lightgrey)
 ```
 
-## Understanding the report
-
-The report includes vulnerability counts by severity, the number of audited and failed packages, per-package results, the scan time, and badge values. Its status is one of:
+## Report statuses
 
 | Status | Meaning |
 | --- | --- |
@@ -86,21 +106,17 @@ The report includes vulnerability counts by severity, the number of audited and 
 | `scan-failed` | No package audit completed reliably, or no npm package roots were discovered. |
 | `partial` | At least one package audit succeeded and at least one failed. |
 
-Failed and partial reports retain the previous successful scan date and badge counts, when available. Check the current status before interpreting those counts: they may be from an earlier scan.
+The report includes severity counts, audited and failed package counts, per-package results, scan time, and badge values. The existing report schema and status behavior are retained.
 
-## What gets scanned
+## What gets scanned and limitations
 
 - The scanner looks for `package.json` and `package-lock.json` in the repository root and subdirectories.
 - npm workspace members covered by a workspace root are not audited twice.
 - Common generated or dependency directories, including `node_modules`, `dist`, and `build`, are skipped.
-- Repositories without npm lockfiles are not supported by this workflow.
-- npm needs registry and network access. Invalid or unavailable package metadata can cause an audit to fail.
-
-## Reports across many repositories
-
-Each repository writes a separate file using its owner, repository, and branch in the filename. The workflow serializes runs within each source repository, but GitHub does not coordinate runs across different repositories. Unique filenames and single-file Gist updates keep those writes separate; do not change the setup to update a shared filename or aggregate file concurrently.
-
-GitHub truncates Gist file listings beyond 300 files. The publisher stops rather than risk overwriting a report when it sees a truncated listing. If you reach that scale, use a private repository or another store designed for centralized records.
+- Repositories without npm lockfiles are not supported. Yarn, pnpm, and other package managers are not supported.
+- npm registry and network access are required. Invalid or unavailable package metadata can cause an audit to fail.
+- Runs for the same consumer repository and branch are serialized. Different consumer repositories can publish concurrently; the workflow updates only each repository's report file, and does not provide a global lock for the shared Gist.
+- GitHub truncates Gist file listings beyond 300 files. The publisher stops rather than risk overwriting a report when it sees a truncated listing.
 
 ## Run the tests locally
 

@@ -224,6 +224,54 @@ test("Gist publishing PATCHes only its report file and requires a Secret Gist", 
   }
 });
 
+test("concurrent Gist publishing preserves separate consumer report files", async () => {
+  const originalFetch = globalThis.fetch;
+  const files = new Map();
+  globalThis.fetch = async (_url, options = {}) => {
+    if (!options.method) {
+      return Response.json({
+        public: false,
+        files: Object.fromEntries(files),
+      });
+    }
+    for (const [filename, file] of Object.entries(JSON.parse(options.body).files)) {
+      files.set(filename, { filename, content: file.content });
+    }
+    return Response.json({ files: {} });
+  };
+  try {
+    await Promise.all([
+      publishGist({
+        gistId: "test-gist",
+        token: "test-token",
+        filename: "owner-consumer-one-main.json",
+        report: {
+          status: "passing",
+          scanTimestampUtc: "2026-12-06T00:00:00.000Z",
+          badge: {},
+        },
+      }),
+      publishGist({
+        gistId: "test-gist",
+        token: "test-token",
+        filename: "owner-consumer-two-main.json",
+        report: {
+          status: "passing",
+          scanTimestampUtc: "2026-12-06T00:00:00.000Z",
+          badge: {},
+        },
+      }),
+    ]);
+
+    assert.deepEqual([...files.keys()].sort(), [
+      "owner-consumer-one-main.json",
+      "owner-consumer-two-main.json",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("invalid existing Gist JSON is not silently overwritten", () => {
   assert.throws(
     () => mergeGistReport({ status: "scan-failed", badge: {} }, { content: "not json" }),
