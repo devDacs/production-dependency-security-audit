@@ -111,11 +111,11 @@ The report includes severity counts, audited and failed package counts, per-pack
 ## What gets scanned and limitations
 
 - The scanner looks for `package.json` and `package-lock.json` in the repository root and subdirectories.
-- npm workspace members covered by a workspace root are not audited twice.
+- npm workspace members covered by a workspace root are not audited twice. Workspace matching supports exact paths (for example, `packages/client`), a terminal `/*` for one directory level (for example, `packages/*`), and a terminal `/**` for descendants (for example, `packages/**`). This is a limited subset, not a complete npm glob implementation. Patterns such as `packages/**/test/*`, brace expansion, and negation are not supported; packages not matched by a supported pattern remain independently discoverable and may be audited separately.
 - Common generated or dependency directories, including `node_modules`, `dist`, and `build`, are skipped.
 - Repositories without npm lockfiles are not supported. Yarn, pnpm, and other package managers are not supported.
 - npm registry and network access are required. Invalid or unavailable package metadata can cause an audit to fail.
-- Runs for the same consumer repository and branch are serialized. Different consumer repositories can publish concurrently; the workflow updates only each repository's report file, and does not provide a global lock for the shared Gist.
+- Runs for the same consumer repository and branch are serialized by the workflow concurrency group. Separate consumer repositories sharing a Gist are not globally serialized; each run updates only its report filename, so updates to different report files are isolated. Cross-repository concurrent updates remain an operational limitation.
 - GitHub truncates Gist file listings beyond 300 files. The publisher stops rather than risk overwriting a report when it sees a truncated listing.
 
 ## Run the tests locally
