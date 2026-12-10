@@ -1,16 +1,27 @@
 name: Production dependency security audit
 
 on:
-  workflow_dispatch:
-  schedule:
-    - cron: "17 5 * * 1"
+  workflow_call:
+    inputs:
+      branch:
+        description: Branch in the calling repository to audit
+        required: false
+        type: string
+        default: main
+      gist_id:
+        description: Secret Gist ID for centralized reporting
+        required: true
+        type: string
+    secrets:
+      GIST_TOKEN:
+        description: Token used to update the Secret Gist
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  # GitHub concurrency groups are repository-scoped; this only serializes runs here.
-  group: centralized-security-gist
+  group: production-dependency-security-audit-${{ github.repository }}-${{ inputs.branch }}
   cancel-in-progress: false
 
 jobs:
@@ -19,10 +30,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Check out main
+      - name: Check out consumer source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: main
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.branch }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out reusable workflow implementation
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: implementation
           fetch-depth: 1
           persist-credentials: false
 
@@ -34,32 +56,34 @@ jobs:
       - name: Discover npm package roots
         run: |
           mkdir -p .security
-          node scripts/security/discover-packages.mjs "$GITHUB_WORKSPACE" .security/packages.json
+          node implementation/scripts/security/discover-packages.mjs "$GITHUB_WORKSPACE/source" .security/packages.json
 
       - name: Audit production dependencies
         id: audit
         continue-on-error: true
-        run: node scripts/security/audit-packages.mjs .security/packages.json .security/audit-results.json
+        run: node implementation/scripts/security/audit-packages.mjs .security/packages.json .security/audit-results.json
 
       - name: Generate security report
         env:
           REPORT_REPOSITORY: ${{ github.event.repository.name }}
           REPORT_OWNER: ${{ github.repository_owner }}
+          REPORT_BRANCH: ${{ inputs.branch }}
         run: |
-          node scripts/security/generate-report.mjs \
+          node implementation/scripts/security/generate-report.mjs \
             .security/audit-results.json \
             .security/report.json \
             "$REPORT_REPOSITORY" \
             "$REPORT_OWNER" \
-            main
+            "$REPORT_BRANCH"
 
       - name: Publish report to centralized Secret Gist
         env:
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
-          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_ID: ${{ inputs.gist_id }}
           REPORT_REPOSITORY: ${{ github.event.repository.name }}
           REPORT_OWNER: ${{ github.repository_owner }}
-        run: node scripts/security/publish-gist.mjs .security/report.json "${REPORT_OWNER}-${REPORT_REPOSITORY}-main.json"
+          REPORT_BRANCH: ${{ inputs.branch }}
+        run: node implementation/scripts/security/publish-gist.mjs .security/report.json "${REPORT_OWNER}-${REPORT_REPOSITORY}-${REPORT_BRANCH}.json"
 
       - name: Fail the workflow when package audits fail
         if: always() && steps.audit.outcome == 'failure'

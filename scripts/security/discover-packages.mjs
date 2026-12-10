@@ -100,7 +100,7 @@ export async function discoverPackages(root) {
     for (const member of unique.values()) {
       if (member.absolute === item.absolute) continue;
       const relative = path.relative(item.absolute, member.absolute).replaceAll("\\", "/");
-      if (relative.startsWith("../") || matchesWorkspacePattern(relative, workspaces)) {
+      if (matchesWorkspacePattern(relative, workspaces)) {
         member.workspaceCovered = true;
       }
     }
