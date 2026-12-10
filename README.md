@@ -115,7 +115,7 @@ The report includes severity counts, audited and failed package counts, per-pack
 - Common generated or dependency directories, including `node_modules`, `dist`, and `build`, are skipped.
 - Repositories without npm lockfiles are not supported. Yarn, pnpm, and other package managers are not supported.
 - npm registry and network access are required. Invalid or unavailable package metadata can cause an audit to fail.
-- Runs for the same consumer repository and branch are serialized. Different consumer repositories can publish concurrently; the workflow updates only each repository's report file, but there is no cross-repository lock for a shared Gist. Simultaneous updates to the same report file are not serialized.
+- Runs for the same consumer repository and branch are serialized by the workflow concurrency group. Separate consumer repositories sharing a Gist are not globally serialized; each run updates only its report filename, so updates to different report files are isolated. Cross-repository concurrent updates remain an operational limitation.
 - GitHub truncates Gist file listings beyond 300 files. The publisher stops rather than risk overwriting a report when it sees a truncated listing.
 
 ## Run the tests locally

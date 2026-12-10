@@ -2,6 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+const SEVERITY_LEVELS = ["critical", "high", "moderate", "low"];
+const AUDIT_SEVERITIES = ["info", ...SEVERITY_LEVELS];
+
 export function parseAuditOutput(stdout, exitCode) {
   let report;
   try {
@@ -10,12 +13,7 @@ export function parseAuditOutput(stdout, exitCode) {
     return { success: false, reason: "npm-audit-output-not-json" };
   }
 
-  const isAuditResult =
-    report &&
-    (report.vulnerabilities !== undefined ||
-      report.metadata?.vulnerabilities !== undefined ||
-      Array.isArray(report.advisories));
-  if (!isAuditResult) {
+  if (!isAuditResult(report)) {
     if (report?.error?.code) {
       const code = String(report.error.code)
         .toLowerCase()
@@ -33,6 +31,79 @@ export function parseAuditOutput(stdout, exitCode) {
     return { success: false, reason: "npm-audit-execution-failed" };
   }
   return { success: true, report };
+}
+
+function isAuditResult(report) {
+  if (!isRecord(report) || report.error?.code) return false;
+
+  const hasVulnerabilities = Object.hasOwn(report, "vulnerabilities");
+  const hasAdvisories = Object.hasOwn(report, "advisories");
+  if (!hasVulnerabilities && !hasAdvisories) return false;
+  if (hasVulnerabilities && !isVulnerabilityMap(report.vulnerabilities)) return false;
+  if (hasAdvisories && !isAdvisoryListOrMap(report.advisories)) return false;
+
+  const metadataHasVulnerabilities =
+    isRecord(report.metadata) && Object.hasOwn(report.metadata, "vulnerabilities");
+  const totals = metadataHasVulnerabilities
+    ? report.metadata.vulnerabilities
+    : null;
+  const hasValidTotals = isVulnerabilityTotals(totals);
+  if (metadataHasVulnerabilities && !hasValidTotals) return false;
+
+  const vulnerabilityCount = hasVulnerabilities
+    ? Object.keys(report.vulnerabilities).length
+    : 0;
+  const advisoryCount = hasAdvisories
+    ? Object.keys(report.advisories).length
+    : 0;
+  const advisoryArray = hasAdvisories && Array.isArray(report.advisories);
+  const advisoryMap = hasAdvisories && isRecord(report.advisories);
+  const hasDetailedEntries = vulnerabilityCount > 0 || advisoryCount > 0;
+
+  if (advisoryMap && advisoryCount > 0 && !hasValidTotals) return false;
+  if (
+    hasValidTotals &&
+    totalVulnerabilities(totals) > 0 &&
+    !hasDetailedEntries &&
+    ((hasVulnerabilities && vulnerabilityCount === 0) ||
+      (hasAdvisories && advisoryCount === 0))
+  ) {
+    return false;
+  }
+
+  return vulnerabilityCount > 0 ||
+    (advisoryArray && advisoryCount > 0) ||
+    hasValidTotals;
+}
+
+function isVulnerabilityMap(value) {
+  return isRecord(value) &&
+    Object.values(value).every((vulnerability) =>
+      isRecord(vulnerability) && AUDIT_SEVERITIES.includes(vulnerability.severity));
+}
+
+function isAdvisoryListOrMap(value) {
+  if (Array.isArray(value)) {
+    return value.every((advisory) =>
+      isRecord(advisory) && AUDIT_SEVERITIES.includes(advisory.severity));
+  }
+  return isRecord(value) &&
+    Object.values(value).every((advisory) =>
+      isRecord(advisory) && AUDIT_SEVERITIES.includes(advisory.severity));
+}
+
+function isVulnerabilityTotals(value) {
+  return isRecord(value) &&
+    SEVERITY_LEVELS.every((severity) =>
+      Number.isInteger(value[severity]) && value[severity] >= 0);
+}
+
+function totalVulnerabilities(totals) {
+  return SEVERITY_LEVELS.reduce((total, severity) => total + totals[severity], 0);
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function countVulnerabilities(report) {

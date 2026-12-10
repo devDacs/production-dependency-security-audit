@@ -134,13 +134,65 @@ test("discovery reports packages with missing locks and malformed manifests", as
 
 test("parseAuditOutput preserves a vulnerability JSON report with exit code 1", () => {
   const report = {
-    vulnerabilities: {},
+    vulnerabilities: {
+      lodash: {
+        severity: "critical",
+        via: [{ source: 12345 }],
+      },
+    },
     metadata: { vulnerabilities: { critical: 1, high: 0, moderate: 0, low: 0 } },
   };
-  assert.deepEqual(
-    parseAuditOutput(JSON.stringify(report), 1),
-    { success: true, report },
-  );
+  const parsed = parseAuditOutput(JSON.stringify(report), 1);
+  assert.deepEqual(parsed, { success: true, report });
+  assert.equal(countVulnerabilities(parsed.report).critical, 1);
+  assert.equal(determineStatus([{
+    success: true,
+    counts: countVulnerabilities(parsed.report),
+  }]), "vulnerabilities-found");
+});
+
+test("parseAuditOutput accepts a complete zero-vulnerability report", () => {
+  const report = {
+    auditReportVersion: 2,
+    vulnerabilities: {},
+    metadata: {
+      vulnerabilities: { critical: 0, high: 0, moderate: 0, low: 0 },
+    },
+  };
+  const parsed = parseAuditOutput(JSON.stringify(report), 0);
+  assert.deepEqual(parsed, { success: true, report });
+  assert.deepEqual(countVulnerabilities(parsed.report), {
+    critical: 0,
+    high: 0,
+    moderate: 0,
+    low: 0,
+    total: 0,
+  });
+  assert.equal(determineStatus([{
+    success: true,
+    counts: countVulnerabilities(parsed.report),
+  }]), "passing");
+});
+
+test("parseAuditOutput supports legacy npm advisory maps and arrays", () => {
+  const reports = [
+    {
+      advisories: {
+        "12345": { id: 12345, severity: "high" },
+      },
+      metadata: {
+        vulnerabilities: { critical: 0, high: 1, moderate: 0, low: 0 },
+      },
+    },
+    {
+      advisories: [{ id: 12345, severity: "high" }],
+    },
+  ];
+  for (const report of reports) {
+    const parsed = parseAuditOutput(JSON.stringify(report), 1);
+    assert.deepEqual(parsed, { success: true, report });
+    assert.equal(countVulnerabilities(parsed.report).high, 1);
+  }
 });
 
 test("parseAuditOutput rejects invalid execution output", () => {
@@ -155,6 +207,31 @@ test("parseAuditOutput rejects incomplete reports and audit execution errors", (
     success: false,
     reason: "unexpected-npm-audit-output",
   });
+  for (const report of [
+    { vulnerabilities: {} },
+    { vulnerabilities: null },
+    { vulnerabilities: [] },
+    { vulnerabilities: { lodash: null } },
+    { metadata: { vulnerabilities: {} } },
+    {
+      metadata: {
+        vulnerabilities: { critical: 0, high: 0, moderate: 0, low: 0 },
+      },
+    },
+    {
+      vulnerabilities: {},
+      metadata: { vulnerabilities: { critical: 0, high: 1, moderate: 0, low: 0 } },
+    },
+    {
+      vulnerabilities: {},
+      metadata: { vulnerabilities: { critical: 0, high: "0", moderate: 0, low: 0 } },
+    },
+  ]) {
+    assert.deepEqual(parseAuditOutput(JSON.stringify(report), 0), {
+      success: false,
+      reason: "unexpected-npm-audit-output",
+    });
+  }
   assert.deepEqual(parseAuditOutput(JSON.stringify({
     vulnerabilities: {},
     metadata: { vulnerabilities: { critical: 0, high: 0, moderate: 0, low: 0 } },
